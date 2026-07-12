@@ -4,10 +4,11 @@ Official demo release for the CVPR 2026 paper
 **"Frequency-domain Manipulation for Face Obfuscation."**
 
 FreM obfuscates a face by optimizing a small set of **DCT-domain parameters**
-rather than pixels. For each 16×16 block over a 7×7 grid on a 112×112 aligned
+rather than pixels. For each 8×8 block over a 14×14 grid on a 112×112 aligned
 face, FreM scales the mid-frequency band with a learnable gate, replaces the
-low-frequency band with a fixed template plus a learnable offset, and fills the
-high-frequency band with noise. The result is **visually unrecognizable to a
+low-frequency band with a fixed template plus a learnable offset, and replaces
+the high-frequency band with a learnable component. The result is
+**visually unrecognizable to a
 human observer** (it looks like structured noise), while the parameters are
 optimized so that a **target face recognizer still verifies the original
 identity** — i.e. visual anonymization with machine-recoverable identity.

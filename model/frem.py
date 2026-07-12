@@ -5,13 +5,13 @@ of per-block DCT-domain parameters so that the reconstructed image is visually
 unrecognizable to a human (structured noise), while the target recognizer still
 verifies the original identity (high embedding cosine similarity).
 
-Pipeline (per 16x16 DCT block over a 7x7 block grid on a 112x112 image):
+Pipeline (per 8x8 DCT block over a 14x14 block grid on a 112x112 image):
   1. 2D DCT of each block.
   2. Split the spectrum into low / mid / high bands via fixed masks.
   3. Manipulate coefficients:
        - mid band : scaled by a learnable per-coefficient `Basis` gate
        - low band : replaced by a fixed template + learnable `Low` offset
-       - high band: filled with random noise
+       - high band: replaced by a learnable `High` component
   4. Inverse DCT -> obfuscated image.
 The parameters are optimized until the recognizer's cosine similarity between
 the obfuscated and original image is high enough (identity preserved for the
@@ -19,7 +19,7 @@ machine), regularized by a coefficient-energy term that keeps the texture
 statistics close to the input.
 
 This is a cleaned, single-class extraction of
-`BRS_pytorch_coefficient_low_with_noise_v5` from the research codebase.
+`BRS_pytorch_coefficient_low_with_noise_v5_arc` from the research codebase.
 """
 import math
 
@@ -29,14 +29,14 @@ import torch
 
 class FreM:
     def __init__(self, model, device='cuda', template_path='assets/template.png',
-                 num_blocks=7, block_size=16, sim_threshold=4.0, max_iters=None):
+                 num_blocks=14, block_size=8, sim_threshold=3.9, max_iters=None):
         """
         Args:
-            model: face recognizer, forward(x)->(embedding, norm), x in [-1,1] RGB.
+            model: face recognizer, forward(x)->(embedding, norm), x in [-1,1] BGR.
             device: torch device.
             template_path: path to the fixed low-frequency template image.
-            num_blocks: block grid size (7 -> 7x7 blocks of 16x16 on 112x112).
-            block_size: pixels per block side (must satisfy num_blocks*block_size=112).
+            num_blocks: block grid size (14 -> 14x14 blocks of 8x8 on 112x112).
+            block_size: pixels per block side (num_blocks*block_size must be 112).
             sim_threshold: stop when total identity-similarity loss < sim_threshold * B.
             max_iters: optional hard cap on optimization iterations.
         """
@@ -110,22 +110,20 @@ class FreM:
         b = self.in_img.shape[0]
         coef = self.dct2(self._to_blocks(self.in_img)) * self.low_mask * self.high_mask
 
-        brs = params['Basis']
-        low = params['Low']
-        # sparsify the mid-band gate: normalize, then zero-out weak gates.
-        brs = brs * (-torch.log(brs).mean(dim=(-1, -2), keepdim=True)).exp()
-        brs = torch.where(brs < 1, torch.zeros_like(brs), brs)
+        brs = params['Basis']          # mid-band gate
+        low = params['Low']            # low-band offset
+        high = params['High']          # high-band component
 
         blocks = (brs * coef
                   + (self.low_template + low) * (1 - self.low_mask)
-                  + self.noise * (1 - self.high_mask))
+                  + high * (1 - self.high_mask))
         return self._from_blocks(self.idct2(blocks), b)
 
     def optimize(self, in_img, lr=0.005):
         """Obfuscate a batch of aligned faces.
 
         Args:
-            in_img: (B,3,112,112) tensor in [-1,1], RGB.
+            in_img: (B,3,112,112) tensor in [-1,1], BGR.
             lr: base learning rate.
         Returns:
             ob_img: obfuscated image, (B,3,112,112) in [-1,1].
@@ -135,14 +133,14 @@ class FreM:
         """
         self.in_img = in_img
         b = in_img.shape[0]
-        self.noise = torch.randn((self.n, self.n, b, 3, self.bs, self.bs),
-                                 device=self.device)
 
         params = {
             'Basis': torch.ones(self.n, self.n, b, 3, self.bs, self.bs,
                                 device=self.device).requires_grad_(True),
             'Low': (torch.randn(self.n, self.n, b, 3, self.bs, self.bs,
                                 device=self.device) * 0.5).requires_grad_(True),
+            'High': torch.randn(self.n, self.n, b, 3, self.bs, self.bs,
+                                device=self.device).requires_grad_(True),
         }
         optimizer = torch.optim.Adam(list(params.values()), lr=lr * 2)
 
@@ -162,7 +160,7 @@ class FreM:
             if loss_s.item() < self.sim_threshold * b or \
                (self.max_iters is not None and iters >= self.max_iters):
                 with torch.no_grad():
-                    ob_img = self._process(params).clamp(-1, 1)
+                    ob_img = self._process(params)
                     feat = self.model(torch.cat((in_img, ob_img), dim=0))[0]
                     feat = feat.view(2, b, 512)
                     sim = (feat[0] * feat[1]).sum(dim=-1).mean()
