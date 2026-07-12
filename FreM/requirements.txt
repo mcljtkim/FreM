@@ -1,0 +1,6 @@
+torch>=1.12
+torchvision
+opencv-python
+numpy
+# needed only to unpickle the official AdaFace Lightning checkpoint
+pytorch_lightning
